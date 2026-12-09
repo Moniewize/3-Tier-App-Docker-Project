@@ -1,29 +1,26 @@
 services:
   backend:
     build: ./backend
+    image: ${DOCKERHUB_USER:-local}/formflow-backend:${TAG:-dev}
     container_name: flask-backend
-    ports:
-      - "5000:5000"
+    restart: always
     environment:
-      - DB_USER=postgres
-      - DB_PASSWORD=secret_pass
-      - DB_HOST=db
-      - DB_NAME=tododb
-      - FLASK_DEBUG=1
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is not set}
+      DB_HOST: db
+      DB_NAME: ${DB_NAME}
+      
     depends_on:
       db:
         condition: service_healthy
-    env_file:
-      - ./backend/.env
-    # Remove volume mount for backend source code to avoid conflicts with built image
-    # volumes:
-    #   - ./backend:/app
 
   frontend:
     build: ./frontend
+    image: ${DOCKERHUB_USER:-local}/formflow-frontend:${TAG:-dev}
     container_name: react-frontend
+    restart: always
     ports:
-      - "3000:80"  # Map host port 3000 to container port 80 (nginx)
+      - "80:80"
     depends_on:
       - backend
 
@@ -32,15 +29,13 @@ services:
     container_name: postgres-db
     restart: always
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=secret_pass
-      - POSTGRES_DB=tododb
-    ports:
-      - "5432:5432"
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is not set}
+      POSTGRES_DB: ${DB_NAME}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER}"]
       interval: 5s
       timeout: 5s
       retries: 5
