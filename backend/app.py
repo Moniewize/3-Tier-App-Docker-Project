@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request, render_template
+ from flask import Flask, jsonify, request, render_template
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
 import os
@@ -10,7 +10,7 @@ load_dotenv()
 app = Flask(__name__)
 CORS(app)
 
-# Database configuration from environment or defaults
+# Database configuration from environment
 DB_USER = os.getenv('DB_USER', 'postgres')
 DB_PASSWORD = os.environ['DB_PASSWORD']
 DB_HOST = os.getenv('DB_HOST', 'db')
