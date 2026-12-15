@@ -9,7 +9,6 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is not set}
       DB_HOST: db
       DB_NAME: ${DB_NAME}
-      
     depends_on:
       db:
         condition: service_healthy
