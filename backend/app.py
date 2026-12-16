@@ -1,8 +1,9 @@
- from flask import Flask, jsonify, request, render_template
+from flask import Flask, jsonify, request, render_template
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
 import os
 from dotenv import load_dotenv
+from sqlalchemy import text
 
 # Load environment variables from .env file
 load_dotenv()
@@ -15,6 +16,9 @@ DB_USER = os.getenv('DB_USER', 'postgres')
 DB_PASSWORD = os.environ['DB_PASSWORD']
 DB_HOST = os.getenv('DB_HOST', 'db')
 DB_NAME = os.getenv('DB_NAME', 'tododb')
+
+# Version of this build. The Dockerfile sets it from the image tag.
+APP_VERSION = os.getenv('APP_VERSION', 'dev')
 
 app.config['SQLALCHEMY_DATABASE_URI'] = f'postgresql+psycopg2://{DB_USER}:{DB_PASSWORD}@{DB_HOST}/{DB_NAME}'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
@@ -34,6 +38,21 @@ class Todo(db.Model):
 @app.route('/')
 def home():
     return render_template('index.html')
+
+# Which version is running? Answers without touching the database.
+@app.route('/api/version', methods=['GET'])
+def version():
+    return jsonify({"version": APP_VERSION})
+
+# Is the application able to do its job? Checks the database too.
+@app.route('/api/health', methods=['GET'])
+def health():
+    try:
+        db.session.execute(text('SELECT 1'))
+        return jsonify({"status": "ok", "database": "ok", "version": APP_VERSION}), 200
+    except Exception:
+        db.session.rollback()
+        return jsonify({"status": "unhealthy", "database": "unreachable", "version": APP_VERSION}), 503
 
 # API to get all todos
 @app.route('/api/todos', methods=['GET'])
