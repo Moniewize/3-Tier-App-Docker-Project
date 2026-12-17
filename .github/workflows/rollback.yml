@@ -1,0 +1,69 @@
+name: Roll back production
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to restore (it must be in deploy.log, meaning it passed its health check before)"
+        required: true
+        type: string
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+      TARGET_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check out the code (for the deploy script)
+        uses: actions/checkout@v4
+
+      - name: Check the tag looks valid
+        run: |
+          if ! [[ "$TARGET_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || [ "$TARGET_TAG" = "latest" ]; then
+            echo "Invalid tag."
+            exit 1
+          fi
+
+      - name: Prepare the SSH connection
+        env:
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$VM_HOST" >> ~/.ssh/known_hosts
+
+      - name: Copy the deploy script to the server
+        run: |
+          scp -i ~/.ssh/deploy_key scripts/remote-deploy.sh "$VM_USER@$VM_HOST:/opt/formflow/"
+
+      - name: Restore the chosen version
+        run: |
+          ssh -i ~/.ssh/deploy_key "$VM_USER@$VM_HOST" \
+            "bash /opt/formflow/remote-deploy.sh '$TARGET_TAG' rollback '$GITHUB_ACTOR'"
+
+      - name: Verify from the public internet on port 80
+        run: |
+          curl -fsS --retry 5 --retry-delay 3 --retry-connrefused "http://$VM_HOST/api/health"
+          echo
+          LIVE=$(curl -fsS "http://$VM_HOST/api/version")
+          echo "Version the live server reports: $LIVE"
+          echo "$LIVE" | grep -q "\"$TARGET_TAG\""
+
+      - name: Write a summary
+        run: |
+          {
+            echo "### Rolled back"
+            echo "- Restored version: \`$TARGET_TAG\`"
+            echo "- Triggered by: $GITHUB_ACTOR"
+          } >> "$GITHUB_STEP_SUMMARY"
