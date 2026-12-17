@@ -1,0 +1,122 @@
+name: Build, test, push and deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+  workflow_dispatch:
+
+# Only one deployment at a time, and a running one is never cut off halfway.
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Work out the version tag (first 7 characters of the commit identifier)
+        run: |
+          echo "TAG=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "Version tag for this run: ${GITHUB_SHA::7}"
+
+      - name: Create a throwaway settings file for the test
+        run: |
+          {
+            echo "DB_USER=postgres"
+            echo "DB_NAME=tododb"
+            echo "DB_PASSWORD=$(openssl rand -hex 24)"
+            echo "DOCKERHUB_USER=${DOCKERHUB_USER}"
+          } > .env
+
+      - name: Build both images
+        run: docker compose build
+
+      # This is the free "staging" step: the full three-container system runs on this
+      # temporary machine, and a real request is made through port 80 before anything is pushed.
+      - name: Test the whole system on the runner
+        run: |
+          docker compose up -d
+          for i in $(seq 1 40); do
+            if curl -fsS http://localhost/api/health > /dev/null 2>&1; then
+              echo "Healthy after $i checks"
+              break
+            fi
+            sleep 3
+          done
+          curl -fsS http://localhost/api/health
+          echo
+          curl -fsS -X POST http://localhost/api/todos \
+            -H "Content-Type: application/json" \
+            -d '{"task":"pipeline test"}' | grep -q "pipeline test"
+          curl -fsS http://localhost/api/todos | grep -q "pipeline test"
+          curl -fsS http://localhost/api/version | grep -q "\"$TAG\""
+          echo "Add, list and version checks passed."
+
+      - name: Show logs if the test failed
+        if: failure()
+        run: docker compose logs --tail 60
+
+      - name: Remove the test containers
+        if: always()
+        run: docker compose down -v
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USER }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push both images with the version tag (never "latest")
+        run: |
+          test -n "$TAG"
+          docker compose push backend frontend
+
+      - name: Prepare the SSH connection
+        env:
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$VM_HOST" >> ~/.ssh/known_hosts
+
+      - name: Copy the deployment files to the server
+        run: |
+          scp -i ~/.ssh/deploy_key docker-compose.yml scripts/remote-deploy.sh \
+            "$VM_USER@$VM_HOST:/opt/formflow/"
+
+      - name: Deploy this version on the server
+        run: |
+          ssh -i ~/.ssh/deploy_key "$VM_USER@$VM_HOST" \
+            "bash /opt/formflow/remote-deploy.sh '$TAG' deploy '$GITHUB_ACTOR'"
+
+      - name: Verify from the public internet on port 80
+        run: |
+          curl -fsS --retry 5 --retry-delay 3 --retry-connrefused "http://$VM_HOST/api/health"
+          echo
+          LIVE=$(curl -fsS "http://$VM_HOST/api/version")
+          echo "Version the live server reports: $LIVE"
+          echo "$LIVE" | grep -q "\"$TAG\""
+
+      - name: Write a summary
+        run: |
+          {
+            echo "### Deployed"
+            echo "- Version tag: \`$TAG\`"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Triggered by: $GITHUB_ACTOR"
+          } >> "$GITHUB_STEP_SUMMARY"
