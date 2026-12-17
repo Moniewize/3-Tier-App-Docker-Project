@@ -39,9 +39,15 @@ jobs:
           VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$VM_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null || { echo "The VM_SSH_KEY secret is not a complete, valid private key. Create the secret again."; exit 1; }
           ssh-keyscan -H "$VM_HOST" >> ~/.ssh/known_hosts
+      - name: Copy the deployment files to the server
+        run: |
+          scp -i ~/.ssh/deploy_key docker-compose.yml scripts/remote-deploy.sh \
+            "$VM_USER@$VM_HOST:/opt/formflow/"
+
 
       - name: Copy the deploy script to the server
         run: |
